@@ -1,0 +1,19 @@
+[package]
+name = "muninn-core"
+description = "Pure routing logic for Muninn: prefix index, scoring and policies. No I/O."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rand = "0.10.5"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+tracing = "0.1.45"
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
+
+[dev-dependencies]
+insta = "1.49.0"
+proptest = "1.11.0"
