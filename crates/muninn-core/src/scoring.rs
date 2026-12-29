@@ -2,6 +2,8 @@
 pub struct ScoringConfig {
     pub overlap_weight: f64,
     pub load_weight: f64,
+    /// Fraction of requests `[0.0, 1.0]` deliberately steered to a colder worker to warm its cache.
+    pub seed_fraction: f64,
 }
 
 impl Default for ScoringConfig {
@@ -9,6 +11,7 @@ impl Default for ScoringConfig {
         Self {
             overlap_weight: 1.0,
             load_weight: 0.5,
+            seed_fraction: 0.0,
         }
     }
 }
@@ -31,6 +34,7 @@ mod tests {
     const CFG: ScoringConfig = ScoringConfig {
         overlap_weight: 1.0,
         load_weight: 0.5,
+        seed_fraction: 0.0,
     };
 
     fn approx(a: f64, b: f64) -> bool {
