@@ -1,6 +1,6 @@
-use crate::policy::Policy;
+use crate::policy::{Decision, Policy};
 use crate::request::Request;
-use crate::worker::{WorkerId, WorkerState};
+use crate::worker::WorkerState;
 
 #[derive(Debug, Default)]
 pub struct LeastLoaded;
@@ -11,12 +11,12 @@ impl Policy for LeastLoaded {
     }
 
     /// The healthy worker with the lowest `load()`. Ties go to the earlier worker in the slice.
-    fn select(&mut self, _req: &Request, workers: &[WorkerState], _now: u64) -> Option<WorkerId> {
+    fn decide(&mut self, _req: &Request, workers: &[WorkerState], _now: u64) -> Option<Decision> {
         workers
             .iter()
             .filter(|w| w.healthy)
             .min_by(|a, b| a.load().total_cmp(&b.load()))
-            .map(|w| w.id)
+            .map(|w| Decision::basic(w.id))
     }
 }
 

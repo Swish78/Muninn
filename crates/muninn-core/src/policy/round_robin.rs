@@ -1,6 +1,6 @@
-use crate::policy::Policy;
+use crate::policy::{Decision, Policy};
 use crate::request::Request;
-use crate::worker::{WorkerId, WorkerState};
+use crate::worker::WorkerState;
 
 #[derive(Debug, Default)]
 pub struct RoundRobin {
@@ -13,13 +13,13 @@ impl Policy for RoundRobin {
     }
 
     /// Cycle through workers in order, skipping unhealthy ones.
-    fn select(&mut self, _req: &Request, workers: &[WorkerState], _now: u64) -> Option<WorkerId> {
+    fn decide(&mut self, _req: &Request, workers: &[WorkerState], _now: u64) -> Option<Decision> {
         let n = workers.len();
         for i in 0..n {
             let idx = (self.next + i) % n;
             if workers[idx].healthy {
                 self.next = idx + 1;
-                return Some(workers[idx].id);
+                return Some(Decision::basic(workers[idx].id));
             }
         }
         None
