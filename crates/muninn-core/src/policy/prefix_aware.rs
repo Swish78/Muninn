@@ -4,7 +4,7 @@ use crate::fingerprint::fingerprint;
 use crate::index::PrefixIndex;
 use crate::policy::{Decision, Policy};
 use crate::request::Request;
-use crate::scoring::{score, ScoringConfig};
+use crate::scoring::{ScoringConfig, score};
 use crate::worker::{WorkerId, WorkerState};
 
 /// Tiny deterministic SplitMix64 PRNG so cache seeding is reproducible across replays.
@@ -69,7 +69,10 @@ impl Policy for PrefixAware {
         let mut coldest: Option<(WorkerId, usize, f64)> = None;
 
         for w in workers.iter().filter(|w| w.healthy) {
-            let overlap = self.indices.get(&w.id).map_or(0, |ix| ix.longest_match(&fp));
+            let overlap = self
+                .indices
+                .get(&w.id)
+                .map_or(0, |ix| ix.longest_match(&fp));
             let load = w.load();
             let s = score(overlap, total_chunks, load, &self.cfg);
 
@@ -151,7 +154,10 @@ mod tests {
     #[test]
     fn a_cold_start_picks_the_first_worker() {
         let ws = workers(3);
-        assert_eq!(policy().select(&chat(&sys_a(), "q"), &ws, 1), Some(WorkerId(0)));
+        assert_eq!(
+            policy().select(&chat(&sys_a(), "q"), &ws, 1),
+            Some(WorkerId(0))
+        );
     }
 
     #[test]

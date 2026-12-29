@@ -6,7 +6,7 @@ mod least_loaded;
 mod prefix_aware;
 mod round_robin;
 
-pub use kind::{ParsePolicyKindError, PolicyKind, PolicyParams, DEFAULT_INDEX_CAPACITY};
+pub use kind::{DEFAULT_INDEX_CAPACITY, ParsePolicyKindError, PolicyKind, PolicyParams};
 pub use least_loaded::LeastLoaded;
 pub use prefix_aware::PrefixAware;
 pub use round_robin::RoundRobin;

@@ -149,7 +149,11 @@ mod tests {
         let mut rr = RoundRobin::default();
         let rr_rep = simulate(&mut rr, &trace, &cfg);
 
-        let mut pa = PrefixAware::new(ScoringConfig::default(), cfg.chunk_bytes, cfg.index_capacity);
+        let mut pa = PrefixAware::new(
+            ScoringConfig::default(),
+            cfg.chunk_bytes,
+            cfg.index_capacity,
+        );
         let pa_rep = simulate(&mut pa, &trace, &cfg);
 
         assert!(pa_rep.request_hit_rate > rr_rep.request_hit_rate);

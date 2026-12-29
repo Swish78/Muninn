@@ -12,8 +12,8 @@ use muninn_core::scoring::ScoringConfig;
 use tabled::Table;
 
 use crate::report::SummaryRow;
-use crate::sim::{simulate, SimConfig};
-use crate::trace::{load_trace, TraceFormat};
+use crate::sim::{SimConfig, simulate};
+use crate::trace::{TraceFormat, load_trace};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum PolicyKind {

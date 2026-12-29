@@ -31,7 +31,10 @@ mod tests {
         ws[0].in_flight = 3;
         ws[1].in_flight = 1;
         ws[2].in_flight = 2;
-        assert_eq!(LeastLoaded.select(&chat("s", "u"), &ws, 0), Some(WorkerId(1)));
+        assert_eq!(
+            LeastLoaded.select(&chat("s", "u"), &ws, 0),
+            Some(WorkerId(1))
+        );
     }
 
     #[test]
@@ -40,13 +43,19 @@ mod tests {
         ws[0].in_flight = 1;
         ws[1].in_flight = 1;
         ws[1].waiting = 4;
-        assert_eq!(LeastLoaded.select(&chat("s", "u"), &ws, 0), Some(WorkerId(0)));
+        assert_eq!(
+            LeastLoaded.select(&chat("s", "u"), &ws, 0),
+            Some(WorkerId(0))
+        );
     }
 
     #[test]
     fn ties_go_to_the_first_worker() {
         let ws = workers(3);
-        assert_eq!(LeastLoaded.select(&chat("s", "u"), &ws, 0), Some(WorkerId(0)));
+        assert_eq!(
+            LeastLoaded.select(&chat("s", "u"), &ws, 0),
+            Some(WorkerId(0))
+        );
     }
 
     #[test]
@@ -54,7 +63,10 @@ mod tests {
         let mut ws = workers(2);
         ws[0].healthy = false;
         ws[1].in_flight = 5;
-        assert_eq!(LeastLoaded.select(&chat("s", "u"), &ws, 0), Some(WorkerId(1)));
+        assert_eq!(
+            LeastLoaded.select(&chat("s", "u"), &ws, 0),
+            Some(WorkerId(1))
+        );
     }
 
     #[test]

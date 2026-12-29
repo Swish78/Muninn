@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
 use muninn_core::request::{Message, Request};
 use serde::Deserialize;
@@ -49,8 +49,8 @@ pub fn load_trace(
     chunk_bytes: usize,
     default_duration_ms: u64,
 ) -> Result<Vec<TraceEntry>> {
-    let file =
-        File::open(path).with_context(|| format!("failed to open trace file {}", path.display()))?;
+    let file = File::open(path)
+        .with_context(|| format!("failed to open trace file {}", path.display()))?;
     let reader = BufReader::new(file);
     let mut entries = Vec::new();
 
@@ -69,7 +69,12 @@ pub fn load_trace(
                 parse_mooncake_line(trimmed, idx as u64, chunk_bytes, default_duration_ms)
             }
         }
-        .with_context(|| format!("invalid trace entry on line {line_no} of {}", path.display()))?;
+        .with_context(|| {
+            format!(
+                "invalid trace entry on line {line_no} of {}",
+                path.display()
+            )
+        })?;
 
         entries.push(entry);
     }
