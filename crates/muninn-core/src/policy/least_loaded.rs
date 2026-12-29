@@ -24,6 +24,7 @@ impl Policy for LeastLoaded {
 mod tests {
     use super::*;
     use crate::policy::testutil::{chat, workers};
+    use crate::worker::WorkerId;
 
     #[test]
     fn picks_the_least_busy_worker() {
