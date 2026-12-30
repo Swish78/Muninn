@@ -1,156 +1,105 @@
-mod report;
-mod sim;
-mod trace;
+use std::fs::File;
+use std::io::{BufWriter, stdout};
 
-use std::path::PathBuf;
-
-use anyhow::Result;
-use clap::{Parser, ValueEnum};
-use muninn_core::fingerprint::DEFAULT_CHUNK_BYTES;
-use muninn_core::policy::{LeastLoaded, Policy, PrefixAware, RoundRobin};
+use anyhow::{Context, Result, bail};
+use clap::Parser;
+use muninn_core::policy::{Policy, PolicyKind, PolicyParams, PrefixAware};
 use muninn_core::scoring::ScoringConfig;
-use tabled::Table;
 
-use crate::report::SummaryRow;
-use crate::sim::{SimConfig, simulate};
-use crate::trace::{TraceFormat, load_trace};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-enum PolicyKind {
-    RoundRobin,
-    LeastLoaded,
-    PrefixAware,
-}
-
-#[derive(Debug, Parser)]
-#[command(
-    name = "huginn",
-    about = "Offline trace replay and policy comparison tool for Muninn"
-)]
-struct Cli {
-    /// Path to the trace file.
-    #[arg(long)]
-    trace: PathBuf,
-
-    /// Input trace format.
-    #[arg(long, value_enum, default_value_t = TraceFormat::Jsonl)]
-    format: TraceFormat,
-
-    /// Number of simulated workers.
-    #[arg(long, default_value_t = 4)]
-    workers: u32,
-
-    /// Concurrent request capacity per worker used for load normalization.
-    #[arg(long, default_value_t = 8)]
-    capacity: u32,
-
-    /// Policies to evaluate (repeat flag to compare multiple; defaults to all three).
-    #[arg(long = "policy", value_enum)]
-    policies: Vec<PolicyKind>,
-
-    /// Chunk size in bytes for prompt fingerprinting.
-    #[arg(long, default_value_t = DEFAULT_CHUNK_BYTES)]
-    chunk_bytes: usize,
-
-    /// Maximum number of chunk nodes stored per worker's prefix index.
-    #[arg(long, default_value_t = 4096)]
-    index_capacity: usize,
-
-    /// Weight applied to cached prefix fraction in prefix-aware scoring.
-    #[arg(long, default_value_t = 1.0)]
-    overlap_weight: f64,
-
-    /// Weight applied to normalized worker load in prefix-aware scoring.
-    #[arg(long, default_value_t = 0.5)]
-    load_weight: f64,
-
-    /// Fraction of requests [0.0, 1.0] deliberately steered to a colder worker to seed its cache.
-    #[arg(long, default_value_t = 0.0)]
-    seed_fraction: f64,
-
-    /// Deterministic RNG seed used for prefix-aware cache seeding.
-    #[arg(long, default_value_t = 0)]
-    rng_seed: u64,
-
-    /// Fallback request duration (ms) when a trace entry omits one.
-    #[arg(long, default_value_t = 100)]
-    default_duration_ms: u64,
-
-    /// Print full reports as JSON instead of a terminal table.
-    #[arg(long)]
-    json: bool,
-}
-
-fn build_policy(
-    kind: PolicyKind,
-    scoring: ScoringConfig,
-    cfg: &SimConfig,
-    rng_seed: u64,
-) -> Box<dyn Policy> {
-    match kind {
-        PolicyKind::RoundRobin => Box::new(RoundRobin::default()),
-        PolicyKind::LeastLoaded => Box::new(LeastLoaded),
-        PolicyKind::PrefixAware => Box::new(PrefixAware::with_seed(
-            scoring,
-            cfg.chunk_bytes,
-            cfg.index_capacity,
-            rng_seed,
-        )),
-    }
-}
+use huginn::cli::{Cli, Command, GenArgs, RunArgs};
+use huginn::gen::generate;
+use huginn::sim::{SimConfig, simulate};
+use huginn::summary::{Summary, format_table};
+use huginn::trace::{load, write};
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let entries = load_trace(
-        &cli.trace,
-        cli.format,
-        cli.chunk_bytes,
-        cli.default_duration_ms,
-    )?;
+    match cli.command {
+        Command::Gen(args) => run_gen(args),
+        Command::Run(args) => run_replay(args),
+    }
+}
 
-    let policies = if cli.policies.is_empty() {
-        vec![
-            PolicyKind::RoundRobin,
-            PolicyKind::LeastLoaded,
-            PolicyKind::PrefixAware,
-        ]
+fn run_gen(args: GenArgs) -> Result<()> {
+    if args.rate <= 0.0 {
+        bail!("--rate must be positive");
+    }
+    let records = generate(args.kind, args.requests, args.rate, args.seed);
+    match args.out {
+        Some(path) => {
+            let file = File::create(&path)
+                .with_context(|| format!("failed to create output file {}", path.display()))?;
+            write(&records, BufWriter::new(file))?;
+        }
+        None => {
+            write(&records, BufWriter::new(stdout().lock()))?;
+        }
+    }
+    Ok(())
+}
+
+fn build_policy(kind: PolicyKind, params: &PolicyParams, rng_seed: u64) -> Box<dyn Policy + Send> {
+    if kind == PolicyKind::PrefixAware && rng_seed != 0 {
+        Box::new(PrefixAware::with_seed(
+            params.scoring,
+            params.chunk_bytes,
+            params.index_capacity,
+            rng_seed,
+        ))
     } else {
-        cli.policies
+        kind.build(params)
+    }
+}
+
+fn run_replay(args: RunArgs) -> Result<()> {
+    let records = load(&args.trace, args.format, args.chunk_bytes)?;
+    let policies = if args.policies.is_empty() {
+        PolicyKind::ALL.to_vec()
+    } else {
+        args.policies
     };
 
     let sim_cfg = SimConfig {
-        num_workers: cli.workers,
-        worker_capacity: cli.capacity,
-        chunk_bytes: cli.chunk_bytes,
-        index_capacity: cli.index_capacity,
+        num_workers: args.workers,
+        slots: args.slots,
+        cache_chunks: args.cache_chunks,
+        chunk_bytes: args.chunk_bytes,
+        prefill_us_per_chunk: args.prefill_us_per_chunk,
+        decode_us_per_token: args.decode_us_per_token,
     };
-    let scoring = ScoringConfig {
-        overlap_weight: cli.overlap_weight,
-        load_weight: cli.load_weight,
-        seed_fraction: cli.seed_fraction,
+    let params = PolicyParams {
+        scoring: ScoringConfig {
+            overlap_weight: args.overlap_weight,
+            load_weight: args.load_weight,
+            seed_fraction: args.seed_fraction,
+        },
+        chunk_bytes: args.chunk_bytes,
+        index_capacity: args.index_capacity,
     };
 
-    let reports: Vec<_> = policies
+    let summaries: Vec<Summary> = policies
         .into_iter()
         .map(|kind| {
-            let mut policy = build_policy(kind, scoring, &sim_cfg, cli.rng_seed);
-            simulate(policy.as_mut(), &entries, &sim_cfg)
+            let mut policy = build_policy(kind, &params, args.rng_seed);
+            let result = simulate(policy.as_mut(), &records, &sim_cfg);
+            Summary::from_result(policy.name(), &result, sim_cfg.num_workers)
         })
         .collect();
 
-    if cli.json {
-        println!("{}", serde_json::to_string_pretty(&reports)?);
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&summaries)?);
     } else {
-        let rows: Vec<SummaryRow> = reports.iter().map(SummaryRow::from).collect();
         println!(
-            "Trace: {} ({} requests, {} workers, chunk={}B, cache={} nodes/worker)\n",
-            cli.trace.display(),
-            entries.len(),
-            cli.workers,
-            cli.chunk_bytes,
-            cli.index_capacity
+            "Trace: {} ({} requests, {} workers, slots={}, chunk={}B, true_cache={} chunks, belief_cache={} nodes)\n",
+            args.trace.display(),
+            records.len(),
+            sim_cfg.num_workers,
+            sim_cfg.slots,
+            sim_cfg.chunk_bytes,
+            sim_cfg.cache_chunks,
+            params.index_capacity
         );
-        println!("{}", Table::new(rows));
+        print!("{}", format_table(&summaries));
     }
 
     Ok(())
