@@ -1,0 +1,29 @@
+[package]
+name = "muninn"
+description = "Single-binary, prefix-aware OpenAI-compatible router for vLLM workers."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow = "1.0"
+axum = "0.8"
+bytes = "1"
+clap = { version = "4.5", features = ["derive"] }
+futures-util = "0.3"
+muninn-core = { path = "../muninn-core" }
+parking_lot = "0.12"
+prometheus = "0.13"
+reqwest = { version = "0.12", default-features = false, features = ["stream"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"] }
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+muninn-mock = { path = "../muninn-mock" }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
