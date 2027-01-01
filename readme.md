@@ -2,7 +2,7 @@
 
 **A single-binary, prefix-aware router for vLLM workers. Point it at your instances and stop recomputing the same prompts.**
 
-> **Status: design stage.** The architecture, policies and CLI below describe the target for v0.1. Nothing here is benchmarked yet; the Benchmarks section explains how results will be produced and reported.
+> **Status: design stage.** The architecture, policies and CLI below describe the target for v0.1.
 
 ---
 
@@ -114,58 +114,75 @@ curl http://localhost:9000/v1/chat/completions \
   -d '{"model": "Qwen/Qwen3-8B", "messages": [{"role": "user", "content": "Hello"}]}'
 ```
 
-Or with a config file:
+Or with a config file (`configs/muninn.toml`):
 
-```yaml
-listen: 0.0.0.0:9000
-policy: prefix-aware        # prefix-aware | least-loaded | round-robin
-workers:
-  - url: http://gpu1:8000
-  - url: http://gpu2:8000
-scoring:
-  overlap_weight: 1.0
-  load_weight: 0.5
-  seed_fraction: 0.05       # share of requests used to warm other workers
-cache_view: approximate     # approximate | events
+```toml
+listen = "0.0.0.0:9000"
+policy = "prefix-aware"        # prefix-aware | least-loaded | round-robin
+
+[[workers]]
+url = "http://gpu1:8000"
+capacity = 8
+
+[[workers]]
+url = "http://gpu2:8000"
+capacity = 8
+
+[scoring]
+overlap_weight = 1.0
+load_weight = 0.5
+seed_fraction = 0.0            # share of requests steered to colder workers
+
+[prefix]
+chunk_bytes = 128
+index_capacity = 8192
+
+[monitor]
+interval_ms = 1000
+timeout_ms = 800
 ```
 
-### Event-based cache view (optional)
+CLI flags (`--worker`, `--policy`, `--listen`) override file values; `--worker` replaces the file's worker list.
+
+> **Known limitation (approximate mode):** if a worker restarts with an empty KV cache, the router still believes its old prefixes until they age out. A `forget_worker(id)` hook on healthy → unhealthy → healthy transitions is planned.
+
+### Event-based cache view (optional, planned)
 
 For an exact view, workers publish KV-cache events and the router subscribes to them. Depending on your vLLM version, you may need stable block hashes across restarts (for example by setting `PYTHONHASHSEED=0` on workers); check the vLLM documentation for your version.
 
 ## Replay and benchmarking
 
-The `huginn` tool runs a recorded trace through any policy offline:
+The `huginn` tool generates synthetic workloads and replays traces through the exact same `muninn-core` policies offline, with no GPUs:
 
 ```bash
-huginn --trace agent_trace.jsonl --workers 4 \
+# Generate a synthetic trace with Poisson arrivals
+huginn gen --kind shared-system --requests 500 --rate 10 --seed 42 --out trace.jsonl
+
+# Compare all three policies on the same trace
+huginn run --trace trace.jsonl --workers 4 \
   --policy round-robin --policy least-loaded --policy prefix-aware
 ```
 
-It reports estimated prefix-cache hit rate, per-worker load skew, and spill rate. It models **routing decisions**, not GPU latency: it will not predict your p99. Use it to shortlist policies, then confirm on real workers.
+It models **routing decisions and queueing dynamics**, not real GPU latency: **latency numbers (`TTFT p50/p95/p99`, `Makespan`) are relative model units, not predicted real-GPU latencies.** Use it to rank policies, then confirm on real workers.
 
-Trace formats: a simple JSONL of requests, plus support for Mooncake-style hash-id traces so results are comparable with other tools.
+### Metric definitions
 
-## Benchmarks
+- **Chunk hit rate (`Hit%`):** `sum(matched_chunks) / sum(total_chunks)` measured against the simulated workers' **true** prefix caches at request start time (chunk-weighted so longer prompts count more).
+- **Spill rate (`Spill%`):** among requests where at least one worker was warm (`best_overlap > 0`), the fraction routed to a worker with strictly less overlap than the warmest worker (excluding deliberate seeding).
+- **Seed rate (`Seed%`):** fraction of requests deliberately steered to a colder worker when `seed_fraction > 0`.
+- **Load skew (`Skew`):** `max_requests_per_worker / mean_requests_per_worker` (`1.00x` is perfectly balanced).
+- **Relative TTFT p50 / p95 / p99:** nearest-rank percentiles of `queue_wait_us + prefill_us` in relative model units.
+- **Makespan:** completion time of the last request in relative model units.
 
-No results yet. The plan:
+Trace formats: native JSONL (`t_ms`, `model`, `messages`, `output_tokens`), plus optional Mooncake-style `hash_ids` traces (`--format mooncake`). Note that Mooncake mapping is an approximation: router chunks are not identical to vLLM/Mooncake token blocks.
 
-- **Policies:** round-robin, least-loaded, prefix-aware (approximate), prefix-aware (events).
-- **Workloads:** shared system prompt, multi-turn chat, agent tool loops, and a no-sharing control.
-- **Setup:** 2 to 4 real vLLM workers on small models, identical hardware and seeds.
-- **Metrics:** prefix-cache hit rate, TTFT, p50/p95/p99 latency, throughput, per-GPU utilization.
-- **Honesty rules:** include the no-sharing control, report where Muninn loses, publish scripts and raw numbers.
+### Local demo without GPUs
 
-## Roadmap
+```bash
+bash scripts/demo.sh
+```
 
-- [ ] Policy trait, mock workers, replay tool
-- [ ] Proxy MVP: streaming passthrough, health checks, round-robin and least-loaded
-- [ ] Approximate prefix-aware policy with load-aware scoring
-- [ ] Prometheus metrics
-- [ ] Real-worker benchmark suite and write-up
-- [ ] Event-based cache view
-- [ ] Tokenizer-aware exact matching
-- [ ] Optional worker auto-discovery (static list stays the default)
+See [docs/benchmarking.md](docs/benchmarking.md) for the real-worker benchmarking suite in `bench/`.
 
 ## Non-goals
 

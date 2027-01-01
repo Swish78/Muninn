@@ -1,0 +1,58 @@
+# Example Docker Compose stack: 3 vLLM workers behind one Muninn router.
+# Requires NVIDIA Container Toolkit and GPUs 0, 1, 2.
+
+services:
+  vllm-1:
+    image: vllm/vllm-openai:latest
+    command: ["--model", "${MODEL:-Qwen/Qwen3-8B}", "--port", "8000", "--enable-prefix-caching"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0"]
+              capabilities: [gpu]
+
+  vllm-2:
+    image: vllm/vllm-openai:latest
+    command: ["--model", "${MODEL:-Qwen/Qwen3-8B}", "--port", "8000", "--enable-prefix-caching"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["1"]
+              capabilities: [gpu]
+
+  vllm-3:
+    image: vllm/vllm-openai:latest
+    command: ["--model", "${MODEL:-Qwen/Qwen3-8B}", "--port", "8000", "--enable-prefix-caching"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["2"]
+              capabilities: [gpu]
+
+  muninn:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    ports:
+      - "9000:9000"
+    command:
+      - "--policy"
+      - "prefix-aware"
+      - "--listen"
+      - "0.0.0.0:9000"
+      - "--worker"
+      - "http://vllm-1:8000"
+      - "--worker"
+      - "http://vllm-2:8000"
+      - "--worker"
+      - "http://vllm-3:8000"
+    depends_on:
+      - vllm-1
+      - vllm-2
+      - vllm-3
