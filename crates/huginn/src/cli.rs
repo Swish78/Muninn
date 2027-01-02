@@ -6,8 +6,8 @@ use clap::{Args, Parser, Subcommand};
 use muninn_core::fingerprint::DEFAULT_CHUNK_BYTES;
 use muninn_core::policy::{DEFAULT_INDEX_CAPACITY, PolicyKind};
 
-use crate::gen::WorkloadKind;
 use crate::trace::TraceFormat;
+use crate::workload::WorkloadKind;
 
 /// Offline trace generator, replay simulator, and policy comparison tool for Muninn.
 #[derive(Debug, Parser)]

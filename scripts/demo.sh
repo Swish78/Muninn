@@ -15,6 +15,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
+send_request() {
+  local i="$1"
+  local idx=$(( (i - 1) % 3 ))
+  local sys="System prompt profile ${idx}. You are a careful assistant that answers clearly, cites concrete details from the provided instructions, avoids speculation, formats code blocks accurately, and keeps replies concise and structured. Profile marker ${idx} repeats to exceed chunk size comfortably."
+  local payload
+  payload=$(printf '{"model":"demo","messages":[{"role":"system","content":"%s"},{"role":"user","content":"Question number %s"}]}' "$sys" "$i")
+  curl -sf -o /dev/null -X POST http://127.0.0.1:9000/v1/chat/completions \
+    -H "Content-Type: application/json" -d "$payload"
+}
+
 for policy in round-robin least-loaded prefix-aware; do
   echo ""
   echo "=== Policy: $policy (requests=$REQUESTS, parallel=$PARALLEL) ==="
@@ -38,13 +48,16 @@ for policy in round-robin least-loaded prefix-aware; do
 
   sleep 0.5
 
-  seq 1 "$REQUESTS" | xargs -P "$PARALLEL" -I {} bash -c '
-    idx=$(( ({} - 1) % 3 ))
-    sys="System prompt profile ${idx}. You are a careful assistant that answers clearly, cites concrete details from the provided instructions, avoids speculation, formats code blocks accurately, and keeps replies concise and structured. Profile marker ${idx} repeats to exceed chunk size comfortably."
-    payload=$(printf '\''{"model":"demo","messages":[{"role":"system","content":"%s"},{"role":"user","content":"Question number %s"}]}'\'' "$sys" "{}")
-    curl -sf -o /dev/null -X POST http://127.0.0.1:9000/v1/chat/completions \
-      -H "Content-Type: application/json" -d "$payload"
-  '
+  active=0
+  for i in $(seq 1 "$REQUESTS"); do
+    send_request "$i" &
+    active=$((active + 1))
+    if (( active >= PARALLEL )); then
+      wait
+      active=0
+    fi
+  done
+  wait
 
   for i in 1 2 3; do
     port=$((8000 + i))

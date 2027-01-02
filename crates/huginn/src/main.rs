@@ -7,10 +7,10 @@ use muninn_core::policy::{Policy, PolicyKind, PolicyParams, PrefixAware};
 use muninn_core::scoring::ScoringConfig;
 
 use huginn::cli::{Cli, Command, GenArgs, RunArgs};
-use huginn::gen::generate;
 use huginn::sim::{SimConfig, simulate};
 use huginn::summary::{Summary, format_table};
 use huginn::trace::{load, write};
+use huginn::workload::generate;
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
