@@ -1,15 +1,31 @@
 use crate::request::Request;
 use crate::worker::{WorkerId, WorkerState};
 
+mod join_idle;
 mod kind;
 mod least_loaded;
 mod prefix_aware;
 mod round_robin;
+mod routing;
 
+pub use join_idle::JoinIdleQueue;
 pub use kind::{DEFAULT_INDEX_CAPACITY, ParsePolicyKindError, PolicyKind, PolicyParams};
 pub use least_loaded::LeastLoaded;
 pub use prefix_aware::PrefixAware;
 pub use round_robin::RoundRobin;
+pub use routing::{ParseTieBreakError, TieBreak, p2c_pick, pick_rendezvous, rendezvous_weight};
+
+/// Cache update event emitted by an exact KV-cache observer (e.g. vLLM KV events).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CacheEvent {
+    /// A worker stored the given chunk hash sequence in its KV cache.
+    Stored {
+        worker_id: WorkerId,
+        chunks: Vec<u64>,
+    },
+    /// A worker's KV cache was cleared (e.g. restart or full flush).
+    Cleared { worker_id: WorkerId },
+}
 
 /// Metadata describing a single routing decision, for metrics and offline replay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +63,12 @@ pub trait Policy {
     fn select(&mut self, req: &Request, workers: &[WorkerState], now: u64) -> Option<WorkerId> {
         self.decide(req, workers, now).map(|d| d.worker_id)
     }
+
+    /// Discard any cached belief state for `id` (e.g. after a worker restarts).
+    fn forget_worker(&mut self, _id: WorkerId) {}
+
+    /// Apply an external cache event (no-op for stateless policies).
+    fn apply_event(&mut self, _event: &CacheEvent, _now: u64) {}
 }
 
 /// Helpers shared by the policy tests.

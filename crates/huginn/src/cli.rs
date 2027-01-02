@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 use muninn_core::fingerprint::DEFAULT_CHUNK_BYTES;
-use muninn_core::policy::{DEFAULT_INDEX_CAPACITY, PolicyKind};
+use muninn_core::index::EvictionPolicy;
+use muninn_core::policy::{DEFAULT_INDEX_CAPACITY, PolicyKind, TieBreak};
 
 use crate::trace::TraceFormat;
 use crate::workload::WorkloadKind;
@@ -100,6 +101,22 @@ pub struct RunArgs {
     /// Deterministic RNG seed for prefix-aware cache seeding.
     #[arg(long, default_value_t = 0)]
     pub rng_seed: u64,
+
+    /// Leaf eviction policy for prefix-aware belief indices (`lru` or `sieve`).
+    #[arg(long, default_value_t = EvictionPolicy::Lru)]
+    pub eviction: EvictionPolicy,
+
+    /// Tie-breaking strategy for equal-score workers (`first` or `rendezvous`).
+    #[arg(long, default_value_t = TieBreak::First)]
+    pub tie_break: TieBreak,
+
+    /// TinyLFU admission threshold (`1` disables filtering; `2` filters one-hit wonders).
+    #[arg(long, default_value_t = 1)]
+    pub admission_min_count: u8,
+
+    /// Per-worker Bloom pre-filter size in bits (`0` disables Bloom pre-filtering).
+    #[arg(long, default_value_t = 0)]
+    pub bloom_bits: usize,
 
     /// Simulated prefill cost per uncached chunk (relative model microseconds).
     #[arg(long, default_value_t = 5_000)]

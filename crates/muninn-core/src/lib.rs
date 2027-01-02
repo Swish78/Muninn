@@ -1,6 +1,10 @@
+pub mod adaptive;
+pub mod cdc;
+pub mod ewma;
 pub mod fingerprint;
 pub mod index;
 pub mod policy;
 pub mod request;
 pub mod scoring;
+pub mod sketch;
 pub mod worker;

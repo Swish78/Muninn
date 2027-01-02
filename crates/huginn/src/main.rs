@@ -3,8 +3,10 @@ use std::io::{BufWriter, stdout};
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
+use muninn_core::fingerprint::fingerprint;
 use muninn_core::policy::{Policy, PolicyKind, PolicyParams, PrefixAware};
 use muninn_core::scoring::ScoringConfig;
+use muninn_core::sketch::HyperLogLog;
 
 use huginn::cli::{Cli, Command, GenArgs, RunArgs};
 use huginn::sim::{SimConfig, simulate};
@@ -38,14 +40,21 @@ fn run_gen(args: GenArgs) -> Result<()> {
     Ok(())
 }
 
-fn build_policy(kind: PolicyKind, params: &PolicyParams, rng_seed: u64) -> Box<dyn Policy + Send> {
-    if kind == PolicyKind::PrefixAware && rng_seed != 0 {
-        Box::new(PrefixAware::with_seed(
+fn build_policy(kind: PolicyKind, params: &PolicyParams, args: &RunArgs) -> Box<dyn Policy + Send> {
+    if kind == PolicyKind::PrefixAware {
+        let mut p = PrefixAware::with_seed(
             params.scoring,
             params.chunk_bytes,
             params.index_capacity,
-            rng_seed,
-        ))
+            args.rng_seed,
+        )
+        .with_eviction(args.eviction)
+        .with_tie_break(args.tie_break)
+        .with_admission_min_count(args.admission_min_count);
+        if args.bloom_bits > 0 {
+            p = p.with_bloom_filter(args.bloom_bits, 4);
+        }
+        Box::new(p)
     } else {
         kind.build(params)
     }
@@ -56,7 +65,7 @@ fn run_replay(args: RunArgs) -> Result<()> {
     let policies = if args.policies.is_empty() {
         PolicyKind::ALL.to_vec()
     } else {
-        args.policies
+        args.policies.clone()
     };
 
     let sim_cfg = SimConfig {
@@ -77,10 +86,19 @@ fn run_replay(args: RunArgs) -> Result<()> {
         index_capacity: args.index_capacity,
     };
 
+    let mut hll = HyperLogLog::new(10);
+    for rec in &records {
+        let fp = fingerprint(&rec.request(), args.chunk_bytes);
+        if let Some(&first) = fp.first() {
+            hll.insert(first);
+        }
+    }
+    let unique_prefixes = hll.estimate().round() as u64;
+
     let summaries: Vec<Summary> = policies
         .into_iter()
         .map(|kind| {
-            let mut policy = build_policy(kind, &params, args.rng_seed);
+            let mut policy = build_policy(kind, &params, &args);
             let result = simulate(policy.as_mut(), &records, &sim_cfg);
             Summary::from_result(policy.name(), &result, sim_cfg.num_workers)
         })
@@ -90,14 +108,15 @@ fn run_replay(args: RunArgs) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&summaries)?);
     } else {
         println!(
-            "Trace: {} ({} requests, {} workers, slots={}, chunk={}B, true_cache={} chunks, belief_cache={} nodes)\n",
+            "Trace: {} ({} requests, ~{} unique prefixes, {} workers, slots={}, chunk={}B, eviction={}, tie_break={})\n",
             args.trace.display(),
             records.len(),
+            unique_prefixes,
             sim_cfg.num_workers,
             sim_cfg.slots,
             sim_cfg.chunk_bytes,
-            sim_cfg.cache_chunks,
-            params.index_capacity
+            args.eviction,
+            args.tie_break
         );
         print!("{}", format_table(&summaries));
     }

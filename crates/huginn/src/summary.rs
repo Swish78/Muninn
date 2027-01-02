@@ -122,7 +122,7 @@ pub fn format_table(summaries: &[Summary]) -> String {
     let mut out = String::new();
     let _ = writeln!(
         &mut out,
-        "{:<14} {:>6} {:>7} {:>7} {:>7} {:>6} {:>10} {:>10} {:>10} {:>11}",
+        "{:<16} {:>6} {:>7} {:>7} {:>7} {:>6} {:>10} {:>10} {:>10} {:>11}",
         "Policy",
         "Reqs",
         "Hit%",
@@ -134,11 +134,11 @@ pub fn format_table(summaries: &[Summary]) -> String {
         "TTFT p99*",
         "Makespan*"
     );
-    let _ = writeln!(&mut out, "{}", "-".repeat(96));
+    let _ = writeln!(&mut out, "{}", "-".repeat(98));
     for s in summaries {
         let _ = writeln!(
             &mut out,
-            "{:<14} {:>6} {:>6.1}% {:>6.1}% {:>6.1}% {:>5.2}x {:>10} {:>10} {:>10} {:>11}",
+            "{:<16} {:>6} {:>6.1}% {:>6.1}% {:>6.1}% {:>5.2}x {:>10} {:>10} {:>10} {:>11}",
             s.policy,
             s.requests,
             s.chunk_hit_rate * 100.0,
