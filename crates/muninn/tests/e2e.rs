@@ -57,6 +57,7 @@ async fn spawn_cluster(
     let cfg = Config {
         listen: "127.0.0.1:0".into(),
         policy,
+        request_timeout_ms: 0,
         workers,
         scoring: ScoringSection::default(),
         prefix: PrefixSection {
@@ -66,6 +67,8 @@ async fn spawn_cluster(
         monitor: MonitorSection {
             interval_ms: 50,
             timeout_ms: 200,
+            unhealthy_threshold: 1,
+            healthy_threshold: 1,
         },
     };
 
@@ -347,4 +350,52 @@ async fn invalid_json_400_all_unhealthy_503_and_metrics_healthz() {
         .unwrap();
     assert!(metrics.contains("muninn_no_healthy_workers_total 1"));
     assert!(metrics.contains("muninn_requests_total") || metrics.contains("muninn_in_flight"));
+}
+
+#[tokio::test]
+async fn models_passthrough_and_request_timeout_returns_504() {
+    let cluster = spawn_cluster(1, PolicyKind::RoundRobin, 5, 40).await;
+    let client = reqwest::Client::new();
+
+    let models_resp = client
+        .get(format!("{}/v1/models", cluster.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(models_resp.status(), StatusCode::OK);
+    let body: serde_json::Value = models_resp.json().await.unwrap();
+    assert_eq!(body["object"], "list");
+    assert_eq!(body["data"][0]["id"], "mock");
+
+    // Spin up a tight-timeout proxy pointing at the same slow mock.
+    let timeout_cfg = Config {
+        listen: "127.0.0.1:0".into(),
+        policy: PolicyKind::RoundRobin,
+        request_timeout_ms: 25,
+        workers: vec![WorkerConfig {
+            url: cluster.mocks[0].url(),
+            capacity: 8,
+        }],
+        scoring: ScoringSection::default(),
+        prefix: PrefixSection::default(),
+        monitor: MonitorSection::default(),
+    };
+    let timeout_state = build_state(&timeout_cfg).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let timeout_url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app(timeout_state)).await;
+    });
+
+    let slow = client
+        .post(format!("{timeout_url}/v1/chat/completions"))
+        .json(&json!({
+            "model": "test",
+            "messages": [{"role": "user", "content": "slow request"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    task.abort();
+    assert_eq!(slow.status(), StatusCode::GATEWAY_TIMEOUT);
 }

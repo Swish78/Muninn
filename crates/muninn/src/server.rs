@@ -10,6 +10,7 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use muninn_core::request::Request;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tracing::{info, warn};
@@ -28,6 +29,7 @@ pub struct AppState {
     pub pool: Pool,
     pub client: reqwest::Client,
     pub metrics: Metrics,
+    pub request_timeout: Option<Duration>,
 }
 
 /// Build [`AppState`] from a validated [`Config`].
@@ -35,19 +37,23 @@ pub fn build_state(cfg: &Config) -> Result<Arc<AppState>, reqwest::Error> {
     let pool = Pool::new(&cfg.workers, cfg.build_policy());
     let client = proxy::build_client()?;
     let metrics = Metrics::new();
+    let request_timeout = (cfg.request_timeout_ms > 0)
+        .then(|| Duration::from_millis(cfg.request_timeout_ms));
     Ok(Arc::new(AppState {
         pool,
         client,
         metrics,
+        request_timeout,
     }))
 }
 
-/// Construct the axum [`Router`] with inference, health, and metrics routes.
+/// Construct the axum [`Router`] with inference, models, health, and metrics routes.
 pub fn app(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/v1/chat/completions", post(handle_inference))
         .route("/v1/completions", post(handle_inference))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .route("/v1/models", get(handle_models))
         .route("/healthz", get(handle_healthz))
         .route("/metrics", get(handle_metrics))
         .with_state(state)
@@ -60,11 +66,13 @@ pub async fn run(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), std::io::Error> {
     let state = build_state(cfg).map_err(std::io::Error::other)?;
-    let monitor_handle = monitor::spawn(
+    let monitor_handle = monitor::spawn_with_hysteresis(
         state.pool.clone(),
         state.client.clone(),
         Duration::from_millis(cfg.monitor.interval_ms),
         Duration::from_millis(cfg.monitor.timeout_ms),
+        cfg.monitor.unhealthy_threshold,
+        cfg.monitor.healthy_threshold,
     );
 
     info!(
@@ -106,6 +114,101 @@ async fn handle_metrics(State(state): State<Arc<AppState>>) -> Response {
         .into_response()
 }
 
+async fn route_with_failover(
+    state: &AppState,
+    req: &Request,
+    path: &str,
+    headers: &HeaderMap,
+    body: Option<Bytes>,
+    track_route_metrics: bool,
+) -> Response {
+    let max_attempts = state.pool.worker_count().max(1);
+
+    for _ in 0..max_attempts {
+        let t0 = track_route_metrics.then(Instant::now);
+        let Some(permit) = state.pool.route(req) else {
+            state.metrics.record_no_healthy();
+            return json_error(StatusCode::SERVICE_UNAVAILABLE, "no healthy workers");
+        };
+        if let Some(start) = t0 {
+            state
+                .metrics
+                .observe_route_seconds(start.elapsed().as_secs_f64());
+            let decision = permit.decision();
+            if decision.seeded {
+                state.metrics.record_seeded();
+            } else if decision.spilled {
+                state.metrics.record_spilled();
+            }
+        }
+
+        let worker_id = permit.worker();
+        let Some(base_url) = state.pool.url(worker_id) else {
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "invalid worker id");
+        };
+
+        let result = match &body {
+            Some(bytes) => {
+                proxy::forward(
+                    &state.client,
+                    base_url,
+                    path,
+                    headers,
+                    bytes.clone(),
+                    permit,
+                    state.request_timeout,
+                )
+                .await
+            }
+            None => {
+                proxy::forward_get(
+                    &state.client,
+                    base_url,
+                    path,
+                    headers,
+                    permit,
+                    state.request_timeout,
+                )
+                .await
+            }
+        };
+
+        match result {
+            Ok(resp) => {
+                state
+                    .metrics
+                    .record_request(worker_id.0, resp.status().as_u16());
+                return resp;
+            }
+            Err(ForwardError::Connect(err)) => {
+                warn!(worker = worker_id.0, url = base_url, error = %err, "worker connect failed; failing over");
+                state.pool.set_healthy(worker_id, false);
+                state.metrics.record_failover();
+            }
+            Err(ForwardError::Timeout(err)) => {
+                warn!(worker = worker_id.0, url = base_url, error = %err, "upstream request timed out");
+                return json_error(StatusCode::GATEWAY_TIMEOUT, &err.to_string());
+            }
+            Err(ForwardError::Other(err)) => {
+                warn!(worker = worker_id.0, url = base_url, error = %err, "upstream request failed");
+                return json_error(StatusCode::BAD_GATEWAY, &err.to_string());
+            }
+        }
+    }
+
+    state.metrics.record_no_healthy();
+    json_error(StatusCode::SERVICE_UNAVAILABLE, "no healthy workers")
+}
+
+async fn handle_models(
+    State(state): State<Arc<AppState>>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let req = Request::from_prompt("", "");
+    route_with_failover(&state, &req, uri.path(), &headers, None, false).await
+}
+
 async fn handle_inference(
     State(state): State<Arc<AppState>>,
     uri: Uri,
@@ -119,49 +222,5 @@ async fn handle_inference(
 
     let path = uri.path();
     let req = convert::from_body(path, &json);
-    let max_attempts = state.pool.worker_count().max(1);
-
-    for _ in 0..max_attempts {
-        let t0 = Instant::now();
-        let Some(permit) = state.pool.route(&req) else {
-            state.metrics.record_no_healthy();
-            return json_error(StatusCode::SERVICE_UNAVAILABLE, "no healthy workers");
-        };
-        state
-            .metrics
-            .observe_route_seconds(t0.elapsed().as_secs_f64());
-
-        let decision = permit.decision();
-        if decision.seeded {
-            state.metrics.record_seeded();
-        } else if decision.spilled {
-            state.metrics.record_spilled();
-        }
-
-        let worker_id = permit.worker();
-        let Some(base_url) = state.pool.url(worker_id) else {
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "invalid worker id");
-        };
-
-        match proxy::forward(&state.client, base_url, path, &headers, body.clone(), permit).await {
-            Ok(resp) => {
-                state
-                    .metrics
-                    .record_request(worker_id.0, resp.status().as_u16());
-                return resp;
-            }
-            Err(ForwardError::Connect(err)) => {
-                warn!(worker = worker_id.0, url = base_url, error = %err, "worker connect failed; failing over");
-                state.pool.set_healthy(worker_id, false);
-                state.metrics.record_failover();
-            }
-            Err(ForwardError::Other(err)) => {
-                warn!(worker = worker_id.0, url = base_url, error = %err, "upstream request failed");
-                return json_error(StatusCode::BAD_GATEWAY, &err.to_string());
-            }
-        }
-    }
-
-    state.metrics.record_no_healthy();
-    json_error(StatusCode::SERVICE_UNAVAILABLE, "no healthy workers")
+    route_with_failover(&state, &req, path, &headers, Some(body), true).await
 }

@@ -2,7 +2,8 @@
 # CLI flags (--worker, --policy, --listen) override values set here.
 
 listen = "0.0.0.0:9000"
-policy = "prefix-aware" # prefix-aware | least-loaded | round-robin
+policy = "prefix-aware" # prefix-aware | least-loaded | round-robin | join-idle-queue
+request_timeout_ms = 0  # 0 disables per-request timeout
 
 [[workers]]
 url = "http://gpu1:8000"
@@ -28,3 +29,5 @@ index_capacity = 8192
 [monitor]
 interval_ms = 1000
 timeout_ms = 800
+unhealthy_threshold = 1
+healthy_threshold = 1
