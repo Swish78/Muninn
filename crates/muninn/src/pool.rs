@@ -111,11 +111,17 @@ impl Pool {
         self.inner.lock().workers.clone()
     }
 
-    /// Update a worker's health flag.
+    /// Update a worker's health flag. When a worker recovers (`unhealthy -> healthy`),
+    /// discard its cached prefix belief since it may have restarted with an empty KV cache.
     pub fn set_healthy(&self, id: WorkerId, healthy: bool) {
         let mut inner = self.inner.lock();
-        if let Some(w) = inner.workers.get_mut(id.0 as usize) {
+        let Inner { policy, workers } = &mut *inner;
+        if let Some(w) = workers.get_mut(id.0 as usize) {
+            let was_healthy = w.healthy;
             w.healthy = healthy;
+            if !was_healthy && healthy {
+                policy.forget_worker(id);
+            }
         }
     }
 
@@ -229,5 +235,27 @@ mod tests {
         let permit = pool.route(&Request::from_prompt("m", "hi")).unwrap();
         drop(pool);
         assert_eq!(permit.worker(), WorkerId(0));
+    }
+
+    #[test]
+    fn recovery_from_unhealthy_forgets_worker_prefix() {
+        let policy = Box::new(PrefixAware::new(ScoringConfig::default(), 16, 1024));
+        let pool = Pool::new(&worker_cfgs(2), policy);
+        let req = Request::new(
+            "m",
+            vec![Message {
+                role: "system".into(),
+                content: "Shared prefix block. ".repeat(6),
+            }],
+        );
+        let p1 = pool.route(&req).unwrap();
+        assert_eq!(p1.worker(), WorkerId(0));
+        drop(p1);
+
+        pool.set_healthy(WorkerId(0), false);
+        pool.set_healthy(WorkerId(0), true);
+
+        let p2 = pool.route(&req).unwrap();
+        assert_eq!(p2.decision().overlap_chunks, 0);
     }
 }

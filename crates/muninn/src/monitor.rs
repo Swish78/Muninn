@@ -1,5 +1,6 @@
-//! Background worker health checks and Prometheus `/metrics` scraping.
+//! Background worker health checks (with hysteresis) and Prometheus `/metrics` scraping.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use futures_util::future::join_all;
@@ -11,11 +12,48 @@ use crate::pool::Pool;
 
 const WAITING_METRIC: &str = "vllm:num_requests_waiting";
 
+/// Tracks consecutive probe outcomes per worker so transient blips do not flip health.
+#[derive(Debug, Default)]
+pub struct HealthTracker {
+    streaks: HashMap<WorkerId, (u32, u32)>,
+}
+
+impl HealthTracker {
+    /// Update streak for `id` and return the resulting desired health flag.
+    pub fn record(
+        &mut self,
+        id: WorkerId,
+        ok: bool,
+        currently_healthy: bool,
+        unhealthy_threshold: u32,
+        healthy_threshold: u32,
+    ) -> bool {
+        let entry = self.streaks.entry(id).or_insert((0, 0));
+        if ok {
+            entry.0 = entry.0.saturating_add(1);
+            entry.1 = 0;
+            if !currently_healthy && entry.0 >= healthy_threshold.max(1) {
+                true
+            } else {
+                currently_healthy
+            }
+        } else {
+            entry.0 = 0;
+            entry.1 = entry.1.saturating_add(1);
+            if currently_healthy && entry.1 >= unhealthy_threshold.max(1) {
+                false
+            } else {
+                currently_healthy
+            }
+        }
+    }
+}
+
 /// Result of probing one worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProbeResult {
     pub id: WorkerId,
-    pub healthy: bool,
+    pub ok: bool,
     pub waiting: u32,
 }
 
@@ -94,8 +132,17 @@ pub async fn probe(client: &reqwest::Client, base_url: &str, timeout: Duration) 
     (true, waiting)
 }
 
-/// Probe all workers in parallel and update their health and waiting counts in `pool`.
-pub async fn probe_all(pool: &Pool, client: &reqwest::Client, timeout: Duration) {
+/// Probe all workers in parallel and apply health updates using hysteresis thresholds.
+pub async fn probe_all_with_tracker(
+    pool: &Pool,
+    client: &reqwest::Client,
+    timeout: Duration,
+    tracker: &mut HealthTracker,
+    unhealthy_threshold: u32,
+    healthy_threshold: u32,
+) {
+    let snapshot: HashMap<WorkerId, bool> =
+        pool.snapshot().into_iter().map(|w| (w.id, w.healthy)).collect();
     let targets: Vec<(WorkerId, String)> = pool
         .worker_ids()
         .into_iter()
@@ -103,39 +150,71 @@ pub async fn probe_all(pool: &Pool, client: &reqwest::Client, timeout: Duration)
         .collect();
 
     let futs = targets.into_iter().map(|(id, url)| async move {
-        let (healthy, waiting) = probe(client, &url, timeout).await;
-        ProbeResult {
-            id,
-            healthy,
-            waiting,
-        }
+        let (ok, waiting) = probe(client, &url, timeout).await;
+        ProbeResult { id, ok, waiting }
     });
 
     for res in join_all(futs).await {
+        let currently_healthy = snapshot.get(&res.id).copied().unwrap_or(true);
+        let new_healthy = tracker.record(
+            res.id,
+            res.ok,
+            currently_healthy,
+            unhealthy_threshold,
+            healthy_threshold,
+        );
         debug!(
             worker = res.id.0,
-            healthy = res.healthy,
+            probe_ok = res.ok,
+            healthy = new_healthy,
             waiting = res.waiting,
             "probed worker"
         );
-        pool.set_healthy(res.id, res.healthy);
+        pool.set_healthy(res.id, new_healthy);
         pool.set_waiting(res.id, res.waiting);
     }
 }
 
-/// Spawn a background task probing all workers every `interval`.
+/// Probe all workers in parallel with immediate transitions (thresholds = 1).
+pub async fn probe_all(pool: &Pool, client: &reqwest::Client, timeout: Duration) {
+    let mut tracker = HealthTracker::default();
+    probe_all_with_tracker(pool, client, timeout, &mut tracker, 1, 1).await;
+}
+
+/// Spawn a background task probing all workers every `interval` (thresholds = 1).
 pub fn spawn(
     pool: Pool,
     client: reqwest::Client,
     interval: Duration,
     timeout: Duration,
 ) -> JoinHandle<()> {
+    spawn_with_hysteresis(pool, client, interval, timeout, 1, 1)
+}
+
+/// Spawn a background task probing all workers with configurable health hysteresis.
+pub fn spawn_with_hysteresis(
+    pool: Pool,
+    client: reqwest::Client,
+    interval: Duration,
+    timeout: Duration,
+    unhealthy_threshold: u32,
+    healthy_threshold: u32,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
+        let mut tracker = HealthTracker::default();
         let mut ticker = tokio::time::interval(interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             ticker.tick().await;
-            probe_all(&pool, &client, timeout).await;
+            probe_all_with_tracker(
+                &pool,
+                &client,
+                timeout,
+                &mut tracker,
+                unhealthy_threshold,
+                healthy_threshold,
+            )
+            .await;
         }
     })
 }
@@ -161,5 +240,24 @@ vllm:num_requests_waiting{model_name=\"b\"} 3.5
     fn parses_unlabeled_gauge() {
         let text = "vllm:num_requests_waiting 4\n";
         assert_eq!(metric_value(text, WAITING_METRIC), Some(4.0));
+    }
+
+    #[test]
+    fn health_tracker_enforces_hysteresis_thresholds() {
+        let mut tracker = HealthTracker::default();
+        let id = WorkerId(0);
+
+        // Requires 3 consecutive failures to go down.
+        assert!(tracker.record(id, false, true, 3, 2));
+        assert!(tracker.record(id, false, true, 3, 2));
+        // A success resets the failure streak.
+        assert!(tracker.record(id, true, true, 3, 2));
+        assert!(tracker.record(id, false, true, 3, 2));
+        assert!(tracker.record(id, false, true, 3, 2));
+        assert!(!tracker.record(id, false, true, 3, 2));
+
+        // Requires 2 consecutive successes to recover.
+        assert!(!tracker.record(id, true, false, 3, 2));
+        assert!(tracker.record(id, true, false, 3, 2));
     }
 }

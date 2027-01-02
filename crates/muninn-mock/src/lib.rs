@@ -196,6 +196,7 @@ fn router(state: Arc<MockState>) -> Router {
     Router::new()
         .route("/v1/chat/completions", post(handle_inference))
         .route("/v1/completions", post(handle_inference))
+        .route("/v1/models", get(handle_models))
         .route("/health", get(handle_health))
         .route("/admin/health/up", post(handle_health_up))
         .route("/admin/health/down", post(handle_health_down))
@@ -227,6 +228,17 @@ pub async fn run(
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
         .await
+}
+
+async fn handle_models(State(state): State<Arc<MockState>>) -> Json<Value> {
+    Json(json!({
+        "object": "list",
+        "data": [{
+            "id": "mock",
+            "object": "model",
+            "owned_by": state.cfg.name
+        }]
+    }))
 }
 
 async fn handle_health(State(state): State<Arc<MockState>>) -> StatusCode {

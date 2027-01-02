@@ -18,6 +18,9 @@ pub struct Config {
     pub listen: String,
     #[serde(default)]
     pub policy: PolicyKind,
+    /// Optional per-request timeout in milliseconds (`0` disables timeout).
+    #[serde(default)]
+    pub request_timeout_ms: u64,
     #[serde(default)]
     pub workers: Vec<WorkerConfig>,
     #[serde(default)]
@@ -33,6 +36,7 @@ impl Default for Config {
         Self {
             listen: default_listen(),
             policy: PolicyKind::default(),
+            request_timeout_ms: 0,
             workers: Vec::new(),
             scoring: ScoringSection::default(),
             prefix: PrefixSection::default(),
@@ -106,6 +110,12 @@ pub struct MonitorSection {
     pub interval_ms: u64,
     #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
+    /// Consecutive failed health probes required before marking a worker unhealthy.
+    #[serde(default = "default_threshold")]
+    pub unhealthy_threshold: u32,
+    /// Consecutive successful health probes required before marking a worker healthy again.
+    #[serde(default = "default_threshold")]
+    pub healthy_threshold: u32,
 }
 
 impl Default for MonitorSection {
@@ -113,6 +123,8 @@ impl Default for MonitorSection {
         Self {
             interval_ms: default_interval_ms(),
             timeout_ms: default_timeout_ms(),
+            unhealthy_threshold: default_threshold(),
+            healthy_threshold: default_threshold(),
         }
     }
 }
@@ -147,6 +159,10 @@ fn default_interval_ms() -> u64 {
 
 fn default_timeout_ms() -> u64 {
     800
+}
+
+fn default_threshold() -> u32 {
+    1
 }
 
 /// Errors produced when reading, parsing, or validating a [`Config`].
@@ -228,6 +244,16 @@ impl Config {
         if self.monitor.interval_ms == 0 {
             return Err(ConfigError::Validation(
                 "monitor.interval_ms must be positive".into(),
+            ));
+        }
+        if self.monitor.unhealthy_threshold == 0 {
+            return Err(ConfigError::Validation(
+                "monitor.unhealthy_threshold must be positive".into(),
+            ));
+        }
+        if self.monitor.healthy_threshold == 0 {
+            return Err(ConfigError::Validation(
+                "monitor.healthy_threshold must be positive".into(),
             ));
         }
 
@@ -341,5 +367,19 @@ mod tests {
     fn missing_file_returns_io_error() {
         let err = Config::load(Path::new("definitely_missing_muninn_cfg.toml")).unwrap_err();
         assert!(matches!(err, ConfigError::Io { .. }));
+    }
+
+    #[test]
+    fn rejects_zero_hysteresis_threshold() {
+        let err = Config::from_toml(
+            r#"
+            [[workers]]
+            url = "http://gpu1:8000"
+            [monitor]
+            unhealthy_threshold = 0
+            "#,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("unhealthy_threshold"));
     }
 }
