@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::fingerprint::DEFAULT_CHUNK_BYTES;
-use crate::policy::{LeastLoaded, Policy, PrefixAware, RoundRobin};
+use crate::policy::{JoinIdleQueue, LeastLoaded, Policy, PrefixAware, RoundRobin};
 use crate::scoring::ScoringConfig;
 
 /// Default maximum number of chunk nodes stored per worker's prefix index.
@@ -19,6 +19,7 @@ pub enum PolicyKind {
     PrefixAware,
     LeastLoaded,
     RoundRobin,
+    JoinIdleQueue,
 }
 
 /// Parameters required to construct any [`Policy`] from a [`PolicyKind`].
@@ -41,19 +42,27 @@ impl Default for PolicyParams {
 
 /// Error returned when parsing an unknown [`PolicyKind`] name.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("unknown policy `{input}`; valid values are: prefix-aware, least-loaded, round-robin")]
+#[error(
+    "unknown policy `{input}`; valid values are: prefix-aware, least-loaded, round-robin, join-idle-queue"
+)]
 pub struct ParsePolicyKindError {
     pub input: String,
 }
 
 impl PolicyKind {
-    pub const ALL: [Self; 3] = [Self::PrefixAware, Self::LeastLoaded, Self::RoundRobin];
+    pub const ALL: [Self; 4] = [
+        Self::PrefixAware,
+        Self::LeastLoaded,
+        Self::RoundRobin,
+        Self::JoinIdleQueue,
+    ];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::PrefixAware => "prefix-aware",
             Self::LeastLoaded => "least-loaded",
             Self::RoundRobin => "round-robin",
+            Self::JoinIdleQueue => "join-idle-queue",
         }
     }
 
@@ -67,6 +76,7 @@ impl PolicyKind {
             )),
             Self::LeastLoaded => Box::new(LeastLoaded),
             Self::RoundRobin => Box::new(RoundRobin::default()),
+            Self::JoinIdleQueue => Box::new(JoinIdleQueue::default()),
         }
     }
 }
@@ -85,6 +95,7 @@ impl FromStr for PolicyKind {
             "prefix-aware" => Ok(Self::PrefixAware),
             "least-loaded" => Ok(Self::LeastLoaded),
             "round-robin" => Ok(Self::RoundRobin),
+            "join-idle-queue" => Ok(Self::JoinIdleQueue),
             other => Err(ParsePolicyKindError {
                 input: other.to_string(),
             }),
@@ -118,6 +129,7 @@ mod tests {
         assert!(msg.contains("prefix-aware"));
         assert!(msg.contains("least-loaded"));
         assert!(msg.contains("round-robin"));
+        assert!(msg.contains("join-idle-queue"));
     }
 
     #[test]
